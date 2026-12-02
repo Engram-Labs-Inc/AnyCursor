@@ -119,6 +119,52 @@ if ($Config -and (Test-Path $Config)) {
 if (-not $patchShortcuts) { exit 0 }
 if ([string]::IsNullOrWhiteSpace($backendUrl)) { $backendUrl = "http://127.0.0.1:43110" }
 
+# Cursor's updater can stop halfway: it promotes Cursor.exe, then fails to swap
+# "resources" because another process holds the install directory. Cursor then
+# opens with mismatched versions or misses packages. When Cursor is closed,
+# finish the commit from the staged folder instead of waiting for a manual run.
+function Repair-InterruptedUpdate([string]$exePath) {
+  $installRoot = Split-Path $exePath -Parent
+  $staged = Join-Path $installRoot "_"
+  $journal = Join-Path $installRoot "cursor-update.journal.json"
+  $package = Join-Path $installRoot "resources\app\package.json"
+  if (-not (Test-Path $package)) { return }
+  $exeVersion = (Get-Item $exePath).VersionInfo.ProductVersion
+  $appVersion = ""
+  try { $appVersion = (Get-Content $package -Raw | ConvertFrom-Json).version } catch { return }
+  if (($appVersion -eq $exeVersion) -and -not (Test-Path $journal)) { return }
+  if (-not (Test-Path $staged)) { return }
+  if (Get-Process -Name Cursor -ErrorAction SilentlyContinue) {
+    $reason = if ($appVersion -ne $exeVersion) { "versions differ ($exeVersion vs $appVersion)" } else { "the update journal is still committing" }
+    Write-GuardLog "Cursor update incomplete: $reason. Close Cursor so AnyCursor can finish it"
+    return
+  }
+  $repair = Join-Path $PSScriptRoot "repair-cursor-update.ps1"
+  if (-not (Test-Path $repair)) {
+    Write-GuardLog "repair-cursor-update.ps1 is missing; cannot finish the interrupted update"
+    return
+  }
+
+  $stateDir = Join-Path $env:LOCALAPPDATA "AnyCursor\state"
+  $stamp = Join-Path $stateDir "install-repair.json"
+  $last = [datetime]::MinValue
+  if (Test-Path $stamp) {
+    try { $last = [datetime]::Parse((Get-Content $stamp -Raw | ConvertFrom-Json).lastAttemptUtc).ToUniversalTime() } catch { }
+  }
+  if (([datetime]::UtcNow - $last).TotalMinutes -lt 10) { return }
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  @{ lastAttemptUtc = [datetime]::UtcNow.ToString("o") } | ConvertTo-Json | Set-Content -Path $stamp -Encoding UTF8
+
+  Write-GuardLog "finishing an interrupted Cursor update ($appVersion -> $exeVersion)"
+  $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $repair -Force -NoLaunch -Promote -FixCliPath 2>&1
+  $output | ForEach-Object { Write-GuardLog "repair: $_" }
+  $after = ""
+  try { $after = (Get-Content $package -Raw | ConvertFrom-Json).version } catch { }
+  Write-GuardLog "install repair finished ($exeVersion vs $after)"
+}
+
+Repair-InterruptedUpdate $exe
+
 # Cursor's installer re-adds "<install>\resources\app\bin" to PATH on every
 # update. Other Electron tools keep directory handles on PATH folders, which
 # blocks the next update's "resources" swap. Keep the CLI shim outside the

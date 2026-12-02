@@ -490,8 +490,12 @@ causes:
    Cursor closes instantly or never opens a window).
 
 Cursor's installer re-adds its own PATH entry on every update, so the shortcut
-guard repeats the PATH fix on its normal tick. `-ReportOnly` shows the mismatch
-between `Cursor.exe` and `resources\app` without changing anything.
+guard repeats the PATH fix on its normal tick. The guard also finishes an
+interrupted commit by itself: when `Cursor.exe` and `resources\app` differ (or
+the update journal still says `committing`) and Cursor is closed, it runs this
+repair and logs the result to
+`%LOCALAPPDATA%\AnyCursor\logs\shortcut-guard.log`. `-ReportOnly` shows the
+mismatch between `Cursor.exe` and `resources\app` without changing anything.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\repair-cursor-update.ps1
